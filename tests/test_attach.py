@@ -251,6 +251,24 @@ def test_upload_page_needs_the_token_and_stores_the_file(tmp_path):
         server.close()
 
 
+def test_upload_port_is_not_shared_with_another_server():
+    import http.server
+    import pytest
+    other = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http.server.SimpleHTTPRequestHandler)
+    try:
+        with pytest.raises(OSError):
+            upload.Server(lambda path: None, host="127.0.0.1", port=other.server_address[1])
+    finally:
+        other.server_close()
+    server = upload.Server(lambda path: None, host="127.0.0.1")
+    try:
+        with pytest.raises(OSError):
+            http.server.ThreadingHTTPServer(("127.0.0.1", server.httpd.server_address[1]),
+                                            http.server.SimpleHTTPRequestHandler)
+    finally:
+        server.close()
+
+
 def test_upload_rejects_file_over_the_limit(monkeypatch):
     import urllib.error
     import urllib.request

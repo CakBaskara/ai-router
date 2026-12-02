@@ -89,6 +89,16 @@ async function upload(files) {
 """
 
 
+class _ExclusiveServer(ThreadingHTTPServer):
+    # Windows lets a second SO_REUSEADDR socket bind a port that is already listening, with no error.
+    allow_reuse_address = not hasattr(socket, "SO_EXCLUSIVEADDRUSE")
+
+    def server_bind(self):
+        if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
+
+
 def reachable_address() -> str:
     parts = os.environ.get("SSH_CONNECTION", "").split()
     if len(parts) == 4:
@@ -166,7 +176,7 @@ class Server:
                     return
                 self._reply(200, "ok")
 
-        self.httpd = ThreadingHTTPServer((self.host, port), Handler)
+        self.httpd = _ExclusiveServer((self.host, port), Handler)
         self.httpd.daemon_threads = True
         self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
         self.thread.start()

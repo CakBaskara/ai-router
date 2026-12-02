@@ -9,7 +9,7 @@ Haiku or a small Codex model for small stuff, Opus or a big Codex model for real
 → light · claude haiku (low) · light: apa itu
 
 > sela "kenapa frame ISO hilang tiap 10 detik? ini lognya ..."
-→ heavy · codex gpt-6.1-sol (high) · heavy: kenapa
+→ heavy · codex gpt-6.2-astra (high) · heavy: kenapa
 ```
 
 Built and used on Windows 11.

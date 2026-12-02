@@ -324,7 +324,7 @@ def _probe(provider: str, url: str) -> str | None:
         cmd = claude.executable() + ["-p", "--model", _light_model("claude", "haiku"), "--tools", "",
                                      "--no-session-persistence", "--strict-mcp-config", "--output-format", "json"]
     else:
-        cmd = codex.executable() + ["exec", "-m", _light_model("codex", "gpt-5.6-luna"),
+        cmd = codex.executable() + ["exec", "-m", _light_model("codex", "gpt-6-luna"),
                                     "-c", "model_reasoning_effort=low", "-c", f'openai_base_url="{url}/v1"',
                                     "--skip-git-repo-check", "--ephemeral", "-s", "read-only", "-"]
     try:

@@ -75,20 +75,20 @@ upload_port = 8765
 [models]
 claude = [
     "haiku", "sonnet", "opus",
-    "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5-20251001", "claude-opus-5",
+    "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
 ]
 
 [tiers.light]
 claude = { model = "haiku", effort = "low" }
-codex = { model = "gpt-5.6-luna", effort = "low" }
+codex = { model = "gpt-6-luna", effort = "low" }
 
 [tiers.medium]
 claude = { model = "sonnet", effort = "medium" }
-codex = { model = "gpt-5.6-terra", effort = "medium" }
+codex = { model = "gpt-6.2-sol", effort = "medium" }
 
 [tiers.heavy]
 claude = { model = "opus", effort = "high" }
-codex = { model = "gpt-6.1-sol", effort = "high" }
+codex = { model = "gpt-6.2-astra", effort = "high" }
 
 [rules]
 heavy = [

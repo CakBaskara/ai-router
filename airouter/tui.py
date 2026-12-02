@@ -405,6 +405,11 @@ class Reply(Vertical):
             return body.first().load_text(self.shown)
         return None
 
+    def set_model(self, model: str):
+        self.model = model
+        if self.ready:
+            self.who_w.set(f"{self.mark} {self.model}")
+
     def add_tool(self, text: str):
         self.tools.append(text)
         if self.ready and self.live:
@@ -1216,6 +1221,9 @@ class ChatApp(App):
             return None
         if kind == "note":
             self.reply.add_tool(text)
+            return None
+        if kind == "model":
+            self.reply.set_model(text)
             return None
         if kind == "break":
             text = "\n\n"

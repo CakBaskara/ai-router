@@ -664,6 +664,21 @@ def test_reply_finished_before_mount_shows_end_without_spinner():
     asyncio.run(go())
 
 
+def test_reply_header_switches_to_served_model():
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(80, 20)) as pilot:
+            app.start_reply("opus", "claude · high")
+            await pilot.pause()
+            app.reply_show("model", "claude-opus-5-5")
+            await pilot.pause()
+            assert app.reply.who_w.text.endswith("claude-opus-5-5")
+            app.end_reply("●", "✓ 1s", False)
+            await pilot.pause()
+            assert app.reply.who_w.text == "● claude-opus-5-5" and app.reply.text == ""
+    asyncio.run(go())
+
+
 def test_reply_streamed_before_mount_keeps_text_and_tools():
     async def go():
         app = _Bare()

@@ -56,6 +56,23 @@ def test_claude_turn_ignores_subagent_text():
     assert turn.feed(ev) is None and turn.text() == ""
 
 
+def test_claude_turn_reports_served_model_once():
+    turn = ClaudeTurn()
+    start = {"type": "stream_event", "event": {"type": "message_start",
+                                               "message": {"model": "claude-opus-5-5"}}}
+    text = {"type": "stream_event", "event": {"type": "content_block_delta",
+                                              "delta": {"type": "text_delta", "text": "a"}}}
+    assert turn.feed(start) == ("model", "claude-opus-5-5")
+    turn.feed(text)
+    assert turn.feed(start) == ("break", "") and turn.model == "claude-opus-5-5"
+
+
+def test_claude_turn_skips_synthetic_model():
+    turn = ClaudeTurn()
+    ev = {"type": "stream_event", "event": {"type": "message_start", "message": {"model": "<synthetic>"}}}
+    assert turn.feed(ev) is None and turn.model is None
+
+
 def test_claude_turn_notes_tool_use():
     turn = ClaudeTurn()
     ev = {"type": "assistant", "message": {"content": [
@@ -770,7 +787,7 @@ def test_pinned_effort_fits_each_provider(monkeypatch):
     assert c.pinned_effort == "ultra"
     assert c.route_for("light", "claude")["effort"] == "max"
     assert c.route_for("light", "codex")["effort"] == "xhigh"
-    dispatch.CODEX_EFFORTS["gpt-5.6-luna"] = ["low", "medium", "high", "xhigh", "max", "ultra"]
+    dispatch.CODEX_EFFORTS["gpt-6-luna"] = ["low", "medium", "high", "xhigh", "max", "ultra"]
     assert c.route_for("light", "codex")["effort"] == "ultra"
     c.command("/effort minimal")
     assert c.route_for("heavy", "claude") == {"model": "opus", "effort": "low"}
@@ -810,10 +827,10 @@ def test_substitute_for_pinned_model_uses_the_same_tier(monkeypatch):
     monkeypatch.setattr(session, "non_interactive", lambda: False)
     _low_quota(monkeypatch, "codex")
     c = Chat(CFG, use_llm=False)
-    c.command("/codex gpt-6.1-sol")
+    c.command("/codex gpt-6.2-astra")
     assert c.order("light") == ["claude", "codex"]
     assert c.route_for("light", "claude") == {"model": "opus", "effort": "high"}
-    assert c.route_for("light", "codex")["model"] == "gpt-6.1-sol"
+    assert c.route_for("light", "codex")["model"] == "gpt-6.2-astra"
 
 
 def test_send_uses_spare_when_pinned_provider_is_low(monkeypatch):

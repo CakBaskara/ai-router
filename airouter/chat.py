@@ -30,7 +30,7 @@ HELP = (
     "/model 3  /model sol      pilih model dari daftar (nomor atau nama)\n"
     "/effort high  /effort auto     kunci effort (Ctrl+E pilih lewat slider)\n"
     "/claude /codex             kunci provider\n"
-    "/codex gpt-5.6-sol        kunci provider dan model persis\n"
+    "/codex gpt-6.2-sol        kunci provider dan model persis\n"
     "pakai opus  ganti ke codex  pakai auto   sama seperti /model dan /<provider>\n"
     "ganti model yang lebih ringan punya codex  turun/naik satu tier, boleh sebut provider\n"
     "/exit                   keluar\n"
@@ -125,6 +125,7 @@ class ClaudeTurn(Segments):
         self.usage_data = {}
         self.error = None
         self.parts = []
+        self.model = None
 
     def feed(self, ev: dict):
         if ev.get("session_id"):
@@ -143,6 +144,11 @@ class ClaudeTurn(Segments):
                 self.reply.append("\n\n")
                 self._split()
                 return "break", ""
+            model = str(e.get("message", {}).get("model") or "") if e.get("type") == "message_start" else ""
+            # "<synthetic>" marks a message Claude Code wrote locally, not a model that answered.
+            if model and not model.startswith("<") and not self.model:
+                self.model = model
+                return "model", model
         elif kind == "assistant":
             for block in ev.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
@@ -304,6 +310,9 @@ class Printer:
         elif kind == "note":
             self.end()
             say(f"  · {text}")
+        elif kind == "model":
+            self.end()
+            say(f"  · model {text}")
 
     def end(self):
         if not self.fresh:

@@ -239,7 +239,7 @@ def test_codex_ui_injects_without_queue_and_updates_model_label(server):
                 if app.chat._codex and app.chat._codex.turn_id:
                     break
             assert app.chat._codex.turn_id == "turn-1"
-            assert str(app.query_one("#model", Static).render()) == "◆ auto · Otomatis ▾"
+            assert str(app.query_one("#model", Static).render()) == "◆ codex heavy (dikunci) ▾"
             app.query_one(Composer).insert("second")
             await pilot.press("enter")
             await pilot.pause(0.1)

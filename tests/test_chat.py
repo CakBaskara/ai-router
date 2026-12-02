@@ -150,6 +150,16 @@ def test_new_resets_tier_and_sessions():
     assert c.tier is None and c.sessions == {} and c.transcript == []
 
 
+def test_new_releases_pins_but_keeps_effort():
+    c = chat(provider="codex", tier="heavy")
+    assert (c.pinned_provider, c.pinned_tier) == ("codex", "heavy")
+    c.command("/claude opus")
+    c.command("/effort high")
+    c.command("/new")
+    assert (c.pinned_provider, c.pinned_tier, c.pinned_model) == (None, None, None)
+    assert c.pinned_effort == "high"
+
+
 def test_pinned_tier_wins():
     c = chat(tier="light")
     run, _ = fake_runner([(0, claude_reply("a"))])
@@ -322,6 +332,7 @@ class FakeClaude:
         self.written = []
         self.stdin = self
         self.stdout = iter(self.events.get, None)
+        self.killed = False
 
     def write(self, data):
         self.written.append(data)
@@ -330,19 +341,25 @@ class FakeClaude:
         pass
 
     def poll(self):
-        return None
+        return -9 if self.killed else None
+
+    def kill(self):
+        self.killed = True
+        self.events.put(None)
+
+    def wait(self):
+        return self.poll()
 
     def emit(self, *events):
         for ev in events:
             self.events.put((json.dumps(ev) + "\n").encode("utf-8"))
 
 
-def fake_claude_proc():
+def fake_claude_proc(proc=None):
     from airouter.chat import ClaudeProc
     p = ClaudeProc.__new__(ClaudeProc)
-    p.key, p.session, p.errors = ("haiku", "low"), None, []
-    p.proc = FakeClaude()
-    p.lock, p.active, p.sent, p.acked = threading.Lock(), False, 0, 0
+    p.key, p.session, p.approve = ("haiku", "low"), None, None
+    p._attach(proc or FakeClaude())
     return p
 
 
@@ -386,6 +403,71 @@ def test_message_taken_in_after_result_is_read_as_its_own_turn():
     p.proc.emit(REPLAY, text_event(" BRAVO"), RESULT)
     worker.join(2)
     assert out["code"] == 0 and turn.text() == "ALPHA BRAVO"
+
+
+def test_output_from_before_the_message_is_taken_in_is_not_part_of_the_answer():
+    p = fake_claude_proc()
+    p.proc.emit({"type": "system", "subtype": "task_notification"}, text_event("BASI"),
+                {**RESULT, "is_error": True, "result": "notifikasi lama"})
+    turn, out, worker = _ask_in_thread(p)
+    p.proc.emit(REPLAY, text_event("ALPHA"), RESULT)
+    worker.join(2)
+    assert out["code"] == 0 and turn.text() == "ALPHA" and not turn.error
+
+
+def test_unreadable_attachment_fails_without_touching_claude(tmp_path):
+    p = fake_claude_proc()
+    turn = ClaudeTurn()
+    assert p.ask("lihat", turn, lambda *a: None, [tmp_path / "hilang.png"]) == 1
+    assert "pesan tidak bisa disiapkan" in turn.error
+    assert p.proc.written == [] and p.alive()
+
+
+def test_failed_write_closes_claude_instead_of_waiting_on_it():
+    class BrokenPipe(FakeClaude):
+        def write(self, data):
+            raise OSError(22, "Invalid argument")
+
+    p = fake_claude_proc(BrokenPipe())
+    turn, out, worker = _ask_in_thread(p)
+    worker.join(2)
+    assert not worker.is_alive() and out["code"] != 0
+    assert p.proc.killed and "Claude tidak menerima pesan" in turn.error
+
+
+CLAUDE_WRITING_FIRST = r'''
+import json, sys
+sys.stdout.write(json.dumps({"type": "system", "subtype": "task_notification", "pad": "x" * 1000000}) + "\n")
+sys.stdout.write(json.dumps({"type": "result", "is_error": False, "result": "", "usage": {}}) + "\n")
+sys.stdout.flush()
+sys.stdin.readline()
+for ev in ({"type": "user", "isReplay": True, "message": {"role": "user", "content": []}},
+           {"type": "stream_event", "event": {"type": "content_block_delta",
+                                              "delta": {"type": "text_delta", "text": "OK"}}},
+           {"type": "result", "is_error": False, "usage": {}}):
+    sys.stdout.write(json.dumps(ev) + "\n")
+sys.stdout.flush()
+sys.stdin.read()
+'''
+
+
+def test_large_message_reaches_a_resumed_claude_that_writes_before_reading():
+    import subprocess
+    import sys
+    proc = subprocess.Popen([sys.executable, "-c", CLAUDE_WRITING_FIRST], stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    p = fake_claude_proc(proc)
+    try:
+        time.sleep(0.5)
+        turn, out = ClaudeTurn(), {}
+        worker = threading.Thread(target=lambda: out.update(
+            code=p.ask("x" * 2_000_000, turn, lambda *a: None)), daemon=True)
+        worker.start()
+        worker.join(20)
+        assert not worker.is_alive(), "ask() deadlocked writing to Claude"
+        assert out["code"] == 0 and turn.text() == "OK"
+    finally:
+        p.close()
 
 
 def test_inject_needs_a_running_claude_turn():
@@ -519,6 +601,29 @@ def test_every_turn_carries_the_style_note():
     c.send("apa itu ISO", runner=run)
     assert all(learn.style_note()[1] in prompt for _, prompt in calls)
     assert "not curtly" not in CHAT_NOTE
+
+
+def test_action_rules_follow_both_providers_resumes_and_new_chats():
+    c = chat(provider="claude")
+    run, calls = fake_runner([(0, claude_reply("a")), (0, claude_reply("a2")),
+                              (0, codex_reply("b")), (0, codex_reply("c")),
+                              (0, claude_reply("d"))])
+    try:
+        c.send("audit konfigurasi", runner=run)
+        c.send("apa prioritas pertama?", runner=run)
+        c.command("/codex")
+        c.send("lanjutkan audit", runner=run)
+        c.send("apa langkah berikutnya?", runner=run)
+        c.command("/new")
+        c.command("/claude")
+        c.send("audit kasus lain", runner=run)
+        assert len(calls) == 5
+        assert all(prompt.count(learn.ACTION_RULES.strip()) == 1 for _, prompt in calls)
+        assert all(prompt.count(learn.ENGINEERING_RULES.strip()) == 1 for _, prompt in calls)
+        assert "--resume" in calls[1][0]
+        assert "resume" in calls[3][0]
+    finally:
+        c.close()
 
 
 def test_ramble_flags_padding_but_not_code():
@@ -689,14 +794,37 @@ def _low_quota(monkeypatch, provider):
     monkeypatch.setattr(config, "load_quota", lambda: {provider: {"at": now, "5h": {"used": 90}}})
 
 
-def test_pinned_provider_stays_first_when_its_quota_is_at_the_reserve(monkeypatch):
+def test_pinned_provider_moves_aside_when_its_quota_is_at_the_reserve(monkeypatch):
     from airouter import session
     monkeypatch.setattr(session, "non_interactive", lambda: False)
     _low_quota(monkeypatch, "codex")
     c = Chat(CFG, use_llm=False)
     c.command("/codex")
-    assert c.order("heavy") == ["codex", "claude"]
-    assert "codex" in c.order_note and "manual" in c.order_note and "claude" in c.order_note
+    assert c.order("heavy") == ["claude", "codex"]
+    assert "pindah otomatis ke claude" in c.order_note
+    assert c.pinned_provider == "codex"
+
+
+def test_substitute_for_pinned_model_uses_the_same_tier(monkeypatch):
+    from airouter import session
+    monkeypatch.setattr(session, "non_interactive", lambda: False)
+    _low_quota(monkeypatch, "codex")
+    c = Chat(CFG, use_llm=False)
+    c.command("/codex gpt-6.1-sol")
+    assert c.order("light") == ["claude", "codex"]
+    assert c.route_for("light", "claude") == {"model": "opus", "effort": "high"}
+    assert c.route_for("light", "codex")["model"] == "gpt-6.1-sol"
+
+
+def test_send_uses_spare_when_pinned_provider_is_low(monkeypatch):
+    from airouter import session
+    monkeypatch.setattr(session, "non_interactive", lambda: False)
+    _low_quota(monkeypatch, "codex")
+    c = Chat(CFG, use_llm=False)
+    c.command("/codex")
+    run, calls = fake_runner([(0, claude_reply("ok"))])
+    assert c.send("cari root cause", runner=run) == 0
+    assert c.provider == "claude" and len(calls) == 1
 
 
 def test_pinned_provider_stays_when_every_provider_is_low(monkeypatch):
@@ -707,7 +835,7 @@ def test_pinned_provider_stays_when_every_provider_is_low(monkeypatch):
     c = Chat(CFG, use_llm=False)
     c.command("/codex")
     assert c.order("heavy") == ["codex"]
-    assert "manual" in c.order_note
+    assert "tetap dipakai" in c.order_note
 
 
 def test_pinned_provider_keeps_single_route_when_quota_is_fine(monkeypatch):

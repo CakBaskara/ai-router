@@ -857,6 +857,19 @@ HUMAN_RULES = (
     "objections nobody raised, no inflated significance or sales words, no bold or emoji as decoration, and list "
     "as many items as the point needs rather than three by habit."
 )
+ACTION_RULES = (
+    " For substantive discussions, finish with concrete action items, each stating what to do next, why it is "
+    "needed, and its status (proposed, in progress, done, or blocked). Name the first priority. Use a compact "
+    "table when useful and keep the action items within the reply's length budget. Separate completed work "
+    "from proposals; listing an action item does not authorize executing it. If no further action is needed, "
+    "say so briefly. Greetings and simple acknowledgements need no action items."
+)
+ENGINEERING_RULES = (
+    " Apply an engineering mindset: understand the mechanism, test cause-and-effect explanations against "
+    "evidence, look for evidence that could disprove your hypothesis, and revise it when facts conflict. "
+    "Use calculations when useful, distinguish observations from assumptions, and consider side effects "
+    "and existing baselines. Keep this proportional to the task; do not impose a mandatory checklist."
+)
 STYLE_MIN = 30
 STYLE_MAX_CHARS = 1000
 STYLE_EXAMPLES = 8
@@ -869,8 +882,9 @@ STYLE_PROMPT = (
     "the question), long (short question, long answer), headings (headings in a short answer), tell "
     "(AI-sounding phrasing such as \"not X but Y\" or a staged run-up). Reactions come from the user's next "
     "message: too_long, unclear (too terse or vague), off (missed the point). cancelled means the user stopped "
-    "the answer. Write a new note that fixes the patterns you see without making answers cryptic. A fixed rule "
-    "against AI-sounding phrasing is always appended after your note, so do not repeat it. Keep the rules that "
+    "the answer. Write a new note that fixes the patterns you see without making answers cryptic. Fixed rules "
+    "for engineering reasoning, action items, and avoiding AI-sounding phrasing are always appended after your "
+    "note, so do not repeat them. Keep the rules that "
     "work, say each rule once, at most 120 words, plain English sentences addressed to the assistant. Do not mention topics, people or these examples. Reply with the note text only."
 )
 
@@ -897,7 +911,9 @@ def current_style() -> str:
 
 def style_note() -> tuple[str, str]:
     text = current_style()
-    return style_id(text), STYLE_HEAD + text + HUMAN_RULES + "\n\n"
+    actions = "" if ACTION_RULES.strip() in text else ACTION_RULES
+    engineering = "" if ENGINEERING_RULES.strip() in text else ENGINEERING_RULES
+    return style_id(text), STYLE_HEAD + text + actions + engineering + HUMAN_RULES + "\n\n"
 
 
 def _style_state() -> dict:

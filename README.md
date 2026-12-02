@@ -120,6 +120,16 @@ After 30 answers, Sonnet rewrites the note from the worst ones. The new note is 
 answers and kept only if it scores better; otherwise the old one comes back. The note lives in
 `style.md` in the runtime logs directory, and you can edit it yourself. `sela --style` shows the scores.
 
+Every substantive chat discussion also ends with concrete action items: what to do next, why it is needed,
+its current status, and the first priority. If nothing remains, the answer says so briefly; greetings and
+simple acknowledgements skip this ending. This rule is fixed outside the learned style and is sent to both
+Claude and Codex on every turn, including resumed sessions and new chats. Listing a proposed action does
+not authorize running it.
+
+Both providers also receive a fixed engineering mindset: understand mechanisms, check cause and effect
+against evidence, seek disconfirming evidence, use calculations when useful, and consider side effects
+and existing baselines. This stays outside learned style updates and does not impose a checklist.
+
 ## Good to know
 
 - The default `full-access` mode never asks for permission: Claude runs with `bypassPermissions` and Codex with
@@ -181,8 +191,11 @@ Path validation is defense in depth, not a replacement for the provider sandbox.
 
 Routing can downgrade after a self-contained topic change while short dependent follow-ups retain the previous
 task tier. Fresh quota readings below the configured reserve deprioritize that provider; missing or stale readings
-fall back to the existing usage-count ordering. A manually pinned provider is still tried first when it is below the
-reserve, with a warning; another provider is used only if that attempt fails and a safe retry is allowed. `--eval-routing` accepts a JSONL holdout, rejects training leakage,
+fall back to the existing usage-count ordering. A manually pinned provider below the reserve hands the message to a
+provider that still has quota, with a note; a pinned model is replaced by the other provider's model of the same tier.
+The pinned provider is used again once its quota recovers, and stays first only when every provider is low. The model
+chip shows `auto` when routing is automatic and the pinned model or provider with `(dikunci)` otherwise. `/new`
+releases pinned providers, models and tiers; a pinned effort stays. `--eval-routing` accepts a JSONL holdout, rejects training leakage,
 and writes a hashed JSON report beside the runtime logs. A holdout is considered valid only when every label is
 explicitly verified.
 

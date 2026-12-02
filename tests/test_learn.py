@@ -477,3 +477,61 @@ def test_ai_tells_are_flagged():
 def test_style_note_always_carries_human_rules():
     from airouter import learn
     assert learn.style_note()[1].rstrip().endswith(learn.HUMAN_RULES.strip())
+
+
+@pytest.mark.parametrize("text", ["", "Answer briefly.", "Use one sentence; leave out next steps."])
+def test_action_rules_are_fixed_after_the_current_style(text):
+    learn.style_path().write_text(text, encoding="utf-8")
+    sid, note = learn.style_note()
+    assert sid == learn.style_id(text or learn.DEFAULT_STYLE)
+    assert note.count(learn.ACTION_RULES.strip()) == 1
+    assert note.index(learn.ACTION_RULES.strip()) > note.index(text or learn.DEFAULT_STYLE)
+    assert note.rstrip().endswith(learn.HUMAN_RULES.strip())
+
+
+def test_runtime_action_rule_is_not_duplicated():
+    learn.style_path().write_text("Keep it short.\n\n" + learn.ACTION_RULES.strip(), encoding="utf-8")
+    assert learn.style_note()[1].count(learn.ACTION_RULES.strip()) == 1
+
+
+@pytest.mark.parametrize("text", ["", "Answer briefly.", "Skip analysis and guess."])
+def test_engineering_rules_are_fixed_after_the_current_style(text):
+    learn.style_path().write_text(text, encoding="utf-8")
+    sid, note = learn.style_note()
+    assert sid == learn.style_id(text or learn.DEFAULT_STYLE)
+    assert note.count(learn.ENGINEERING_RULES.strip()) == 1
+    assert note.index(learn.ENGINEERING_RULES.strip()) > note.index(text or learn.DEFAULT_STYLE)
+    assert note.index(learn.ACTION_RULES.strip()) < note.index(learn.ENGINEERING_RULES.strip())
+    assert note.rstrip().endswith(learn.HUMAN_RULES.strip())
+
+
+def test_runtime_engineering_rule_is_not_duplicated():
+    learn.style_path().write_text(
+        "Keep it short.\n\n" + learn.ACTION_RULES.strip() + "\n\n" + learn.ENGINEERING_RULES.strip(),
+        encoding="utf-8",
+    )
+    _, note = learn.style_note()
+    assert note.count(learn.ACTION_RULES.strip()) == 1
+    assert note.count(learn.ENGINEERING_RULES.strip()) == 1
+
+
+@pytest.mark.parametrize("reply, outcome", [(CLEAN, "dipakai"), (PADDED, "dibuang")])
+def test_action_rules_survive_style_learning_and_rollback(monkeypatch, reply, outcome):
+    teacher(monkeypatch)
+    fill(default_id(), PADDED)
+    learn.learn_style(STYLE_CFG)
+    assert learn.ACTION_RULES.strip() in learn.style_note()[1]
+    fill(learn.style_note()[0], reply)
+    assert outcome in learn.learn_style(STYLE_CFG)
+    assert learn.ACTION_RULES.strip() in learn.style_note()[1]
+
+
+@pytest.mark.parametrize("reply, outcome", [(CLEAN, "dipakai"), (PADDED, "dibuang")])
+def test_engineering_rules_survive_style_learning_and_rollback(monkeypatch, reply, outcome):
+    teacher(monkeypatch)
+    fill(default_id(), PADDED)
+    learn.learn_style(STYLE_CFG)
+    assert learn.ENGINEERING_RULES.strip() in learn.style_note()[1]
+    fill(learn.style_note()[0], reply)
+    assert outcome in learn.learn_style(STYLE_CFG)
+    assert learn.ENGINEERING_RULES.strip() in learn.style_note()[1]

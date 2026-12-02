@@ -9,9 +9,13 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from rich.console import Group
+from rich.markdown import Markdown as RichMarkdown
+from rich.padding import Padding
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
+from textual.await_complete import AwaitComplete
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
@@ -103,13 +107,6 @@ ScrollButton:hover { color: #FFFFFF; background: #2B2B2B; }
 UserBubble { margin: 1 0 0 0; padding: 0 1; background: #262626; }
 UserBubble.queued { color: #6E7681; }
 Reply { height: auto; margin: 1 0 0 0; }
-Reply .who { color: #CCCCCC; text-style: bold; }
-Reply .why { color: #6E7681; }
-Reply .tools { color: #9D9D9D; padding-left: 2; display: none; }
-Reply .wait { color: #6E7681; padding-left: 2; display: none; }
-Reply Markdown { margin: 0; padding: 0 0 0 2; background: transparent; }
-Reply .stats { color: #6E7681; padding-left: 2; }
-Reply.failed .who { color: #F85149; }
 Info { color: #6E7681; text-style: italic; margin: 1 0 0 0; }
 #bottom { dock: bottom; height: auto; padding: 0 1 1 1; background: ansi_default; border-top: solid #2B2B2B; }
 #prompt { width: 2; color: #6E7681; background: ansi_default; }
@@ -265,7 +262,7 @@ class Info(Static):
     pass
 
 
-class Reply(Vertical):
+class Reply(Widget):
     def __init__(self, model: str, why: str, text: str = "", done: bool = False, live: bool = True):
         super().__init__()
         self.model = model
@@ -281,26 +278,50 @@ class Reply(Vertical):
         self.timer = None
         self.ready = False
         self.end = None
+        self.mark = "●" if self.done else SPINNER[0]
+        self.stats = ""
+        self.wait_visible = False
+        self.shown = self.text if self.live or self.done else ""
+        self.body = RichMarkdown(self.shown, hyperlinks=True) if self.shown else None
 
-    def compose(self) -> ComposeResult:
-        with Horizontal(classes="head"):
-            yield Line(f"{'●' if self.done else SPINNER[0]} {self.model}", classes="who")
-            yield Static(f"  {self.why}", classes="why", markup=False)
-        yield Static("", classes="tools", markup=False)
-        yield Line("", classes="wait")
-        yield Markdown(self.text if self.live or self.done else "", open_links=False)
-        yield Static("", classes="stats", markup=False)
+    def render(self):
+        color = "#F85149" if self.has_class("failed") else "#CCCCCC"
+        head = Text()
+        head.append(f"{self.mark} {self.model}", style=f"bold {color}")
+        head.append(f"  {self.why}", style="#6E7681")
+        parts = [head]
+        if self.live and self.tools:
+            parts.append(Text("\n".join(f"  ⎿ {tool}" for tool in self.tools), style="#9D9D9D"))
+        if self.wait_visible:
+            parts.append(Text(f"  memproses… {_duration(self.waited or 0)}", style="#6E7681"))
+        if self.body:
+            parts.append(Padding(self.body, (0, 0, 0, 2)))
+        if self.stats:
+            parts.append(Text(f"  {self.stats}", style="#6E7681"))
+        return Group(*parts)
+
+    def who_text(self) -> Text:
+        return Text(f"{self.mark} {self.model}", style="bold #CCCCCC")
+
+    def why_text(self) -> Text:
+        return Text(f"  {self.why}", style="#6E7681")
+
+    def redraw(self, *, layout: bool = False):
+        self.refresh(layout=layout)
+        if self.is_mounted:
+            self.app.call_after_refresh(self.app.refresh_sticky)
+
+    def show_text(self, text: str):
+        self.shown = text
+        self.body = RichMarkdown(text, hyperlinks=True) if text else None
+
+    def on_click(self, event: events.Click):
+        if href := event.style.link:
+            event.stop()
+            self.post_message(Markdown.LinkClicked(self, href))
 
     def on_mount(self):
-        self.query_one(".head").styles.height = 1
-        self.who_w = self.query_one(".who", Line)
-        self.why_w = self.query_one(".why", Static)
-        self.wait_w = self.query_one(".wait", Line)
-        self.stats_w = self.query_one(".stats", Static)
-        self.who_w.styles.width = "auto"
         self.ready = True
-        if self.tools and self.live:
-            self.show_tools()
         if self.end:
             self.show_end(*self.end)
         elif not self.done:
@@ -310,38 +331,33 @@ class Reply(Vertical):
 
     def spin(self):
         self.frame += 1
-        self.who_w.set(f"{SPINNER[self.frame % len(SPINNER)]} {self.model}")
+        self.mark = SPINNER[self.frame % len(SPINNER)]
         if not self.live:
             self.show_wait()
+        self.redraw()
 
     def show_wait(self):
         seconds = int(time.monotonic() - self.began)
         if seconds == self.waited:
             return
+        relayout = not self.wait_visible
         self.waited = seconds
-        wait = self.wait_w
-        wait.set(f"memproses… {_duration(seconds)}")
-        wait.display = True
+        self.wait_visible = True
+        self.redraw(layout=relayout)
 
     def write(self, text: str):
         if not self.live:
             self.text += text
             return None
-        shown = self.query(Markdown)
-        if shown:
-            return shown.first().append(text)
         self.text += text
-        return None
+        self.show_text(self.text)
+        self.redraw(layout=True)
+        return AwaitComplete.nothing()
 
     def add_tool(self, text: str):
         self.tools.append(text)
         if self.ready and self.live:
-            self.show_tools()
-
-    def show_tools(self):
-        tools = self.query_one(".tools", Static)
-        tools.update("\n".join(f"⎿ {t}" for t in self.tools))
-        tools.display = True
+            self.redraw(layout=True)
 
     def finish(self, mark: str, stats: str):
         # The worker thread can stream into and finish a reply before Textual has mounted it.
@@ -353,13 +369,13 @@ class Reply(Vertical):
             self.show_end(mark, stats)
 
     def show_end(self, mark: str, stats: str):
-        self.who_w.set(f"{mark} {self.model}")
-        self.stats_w.update(stats)
+        self.mark = mark
+        self.stats = stats
         if not self.live:
-            self.wait_w.display = False
+            self.wait_visible = False
             shown = self.final if self.final is not None else self.text.strip()
-            if shown:
-                self.query_one(Markdown).update(shown)
+            self.show_text(shown)
+        self.redraw(layout=True)
 
 
 class Composer(TextArea):
@@ -423,6 +439,13 @@ class Composer(TextArea):
             self.insert("\n")
 
 
+def chip_label(chat) -> str:
+    name = chat.pinned_model or " ".join(p for p in (chat.pinned_provider, chat.pinned_tier) if p)
+    name = f"{name} (dikunci)" if name else "auto"
+    effort = f" · {EFFORT_NAMES.get(chat.pinned_effort, chat.pinned_effort)}" if chat.pinned_effort else ""
+    return f"◆ {name}{effort} ▾"
+
+
 class ModelChip(Static):
     def on_click(self):
         self.app.action_models()
@@ -477,6 +500,13 @@ class ScrollButton(Static):
 
     def step(self):
         self.app.query_one("#log", VerticalScroll).scroll_relative(y=self.direction * self.STEP, animate=False)
+
+
+class ChatLog(VerticalScroll):
+    def watch_scroll_y(self, old_value: float, new_value: float):
+        super().watch_scroll_y(old_value, new_value)
+        if self.is_mounted and round(old_value) != round(new_value):
+            self.app.call_after_refresh(self.app.refresh_sticky)
 
 
 class EffortSlider(Static):
@@ -911,14 +941,14 @@ class ChatApp(App):
             yield Static(os.getcwd(), id="cwd", markup=False)
             yield HistoryButton("⟲", id="history", markup=False)
             yield QuotaButton("◎", id="quota", markup=False)
-            yield ModelChip("◆ auto · Otomatis ▾", id="model", markup=False)
+            yield ModelChip(chip_label(self.chat), id="model", markup=False)
         with Vertical(id="body"):
             with Horizontal(classes="arrows"):
                 yield ScrollButton("▲", -1, id="up")
             with Horizontal(id="sticky"):
                 yield Static("", classes="who", id="sticky-who", markup=False)
                 yield Static("", classes="why", id="sticky-why", markup=False)
-            yield VerticalScroll(id="log")
+            yield ChatLog(id="log")
             with Horizontal(classes="arrows"):
                 yield ScrollButton("▼", 1, id="down")
         with Vertical(id="bottom"):
@@ -970,12 +1000,23 @@ class ChatApp(App):
         self.chat.prewarm()
         self.set_interval(2, self.check_code)
         self.set_interval(0.1, self.inject_queued)
-        self.set_interval(0.1, self.refresh_sticky)
 
     def on_unmount(self):
         if self.uploader:
             self.uploader.close()
         self.chat.close()
+
+    def on_app_blur(self):
+        for reply in self.query(Reply):
+            if reply.timer and not reply.done:
+                reply.timer.pause()
+
+    def on_app_focus(self):
+        for reply in self.query(Reply):
+            if reply.timer and not reply.done:
+                reply.timer.resume()
+        self.refresh()
+        self.call_after_refresh(self.refresh_sticky)
 
     @property
     def busy(self) -> bool:
@@ -1044,7 +1085,7 @@ class ChatApp(App):
             learn.warm_encoder(self.chat.ui.info)
 
     def refresh_status(self):
-        self._model_w.update("◆ auto · Otomatis ▾")
+        self._model_w.update(chip_label(self.chat))
         self._quota_shown = None
         self.refresh_quota()
 
@@ -1055,10 +1096,9 @@ class ChatApp(App):
         top = log.content_region.y
         visible = next((child for child in reversed(log.children) if isinstance(child, Reply) and child.ready
                         and child.region.y < top < child.region.bottom), None)
-        heads = {self._sticky_who: visible.who_w.render(), self._sticky_why: visible.why_w.render()} if visible else {}
+        heads = {self._sticky_who: visible.who_text(), self._sticky_why: visible.why_text()} if visible else {}
         shown = {id(target): str(content) for target, content in heads.items()}
-        # Each update reflows the whole log, and this runs ten times a second; touching the
-        # widgets only on a change keeps an idle window from burning a CPU core.
+        # Each update reflows the log, so leave unchanged headers untouched.
         if shown == getattr(self, "_sticky_shown", None):
             return
         self._sticky_shown = shown
@@ -1068,6 +1108,7 @@ class ChatApp(App):
 
     def _mount(self, widget):
         self.query_one("#log", VerticalScroll).mount(widget)
+        self.call_after_refresh(self.refresh_sticky)
 
     def add_info(self, text: str):
         self._mount(Info(text, markup=False))

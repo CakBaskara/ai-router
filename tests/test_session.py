@@ -110,6 +110,48 @@ def test_connect_returns_none_without_a_host():
     assert session.connect(f"{session.PIPE_PREFIX}sela-test-{uuid.uuid4().hex}", KEY) is None
 
 
+def test_slow_client_does_not_block_output_and_gets_a_fresh_redraw():
+    started = threading.Event()
+    release = threading.Event()
+    redrawn = threading.Event()
+
+    class Conn:
+        def send(self, message):
+            if message[0] == "out" and not started.is_set():
+                started.set()
+                release.wait(3)
+
+        def close(self):
+            pass
+
+    class Host:
+        def _send(self, conn, message):
+            conn.send(message)
+            return True
+
+        def _redraw(self, client):
+            redrawn.set()
+
+        def _client_failed(self, client):
+            raise AssertionError("client unexpectedly failed")
+
+    client = session._OutputClient(Host(), Conn())
+    try:
+        client.enqueue(b"first")
+        assert started.wait(1)
+        began = time.monotonic()
+        for _ in range(100):
+            client.enqueue(b"x" * 4096)
+        assert time.monotonic() - began < 0.2
+        assert client.redraw and client.bytes <= session.OUTPUT_BACKLOG
+        release.set()
+        assert redrawn.wait(1)
+    finally:
+        release.set()
+        client.close()
+        client.thread.join(1)
+
+
 def test_slow_ssh_mouse_reports_reach_windows_as_scroll_not_keys(tmp_path):
     script = '''import threading
 from airouter.tui import _shift_enter_as_newline

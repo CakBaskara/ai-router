@@ -1,6 +1,7 @@
 import base64
 import json
 import os
+import queue
 import re
 import subprocess
 import sys
@@ -373,13 +374,33 @@ class ClaudeProc:
         self.session = session
         self.approve = approve
         cmd = dispatch.chat_cmd("claude", model, effort, session, policy=policy)
-        self.proc = subprocess.Popen(cmd, cwd=policy.workspace, stdin=subprocess.PIPE,
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self._attach(subprocess.Popen(cmd, cwd=policy.workspace, stdin=subprocess.PIPE,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+        threading.Thread(target=self._drain, daemon=True).start()
+
+    def _attach(self, proc):
+        self.proc = proc
         self.errors = []
         self.lock = threading.Lock()
         self.active = False
         self.sent = self.acked = 0
-        threading.Thread(target=self._drain, daemon=True).start()
+        self.events = queue.Queue()
+        # A resumed Claude may write before it reads stdin; an unread stdout then deadlocks large writes.
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        try:
+            for raw in self.proc.stdout:
+                try:
+                    ev = json.loads(raw.decode("utf-8", "replace"))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(ev, dict):
+                    self.events.put(ev)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.events.put(None)
 
     def _drain(self):
         for raw in self.proc.stderr:
@@ -388,14 +409,18 @@ class ClaudeProc:
     def alive(self) -> bool:
         return self.proc.poll() is None
 
-    def _write(self, prompt: str, files=()):
+    @staticmethod
+    def _message(prompt: str, files=()) -> bytes:
         content = [{"type": "text", "text": prompt}] + image_blocks(files)
         msg = {"type": "user", "message": {"role": "user", "content": content}}
-        self._write_message(msg)
+        return (json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8")
+
+    def _send(self, data: bytes):
+        self.proc.stdin.write(data)
+        self.proc.stdin.flush()
 
     def _write_message(self, message: dict):
-        self.proc.stdin.write((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
-        self.proc.stdin.flush()
+        self._send((json.dumps(message, ensure_ascii=False) + "\n").encode("utf-8"))
 
     def _permission(self, event: dict):
         request = event.get("request") or {}
@@ -422,19 +447,22 @@ class ClaudeProc:
 
     def ask(self, prompt: str, turn, show, files=()) -> int:
         try:
+            data = self._message(prompt, files)
+        except (OSError, ValueError) as exc:
+            turn.error = _short(f"pesan tidak bisa disiapkan: {exc}", 300)
+            return 1
+        try:
             with self.lock:
                 self.active, self.sent, self.acked = True, 1, 0
-                self._write(prompt, files)
-            for raw in self.proc.stdout:
-                try:
-                    ev = json.loads(raw.decode("utf-8", "replace"))
-                except json.JSONDecodeError:
-                    continue
+                self._send(data)
+            while (ev := self.events.get()) is not None:
                 if ev.get("type") == "control_request":
                     self._permission(ev)
                     continue
                 if ev.get("isReplay"):
                     self.acked += 1
+                    continue
+                if not self.acked and ev.get("type") != "rate_limit_event":
                     continue
                 shown = turn.feed(ev)
                 if shown:
@@ -448,8 +476,10 @@ class ClaudeProc:
                         self.active = False
                     self.session = turn.session or self.session
                     return 1 if ev.get("is_error") else 0
-        except (OSError, ValueError):
-            pass
+        except (OSError, ValueError) as exc:
+            self.close()
+            if not self.errors:
+                turn.error = turn.error or _short(f"Claude tidak menerima pesan: {exc}", 300)
         self.active = False
         code = self.proc.wait()
         if not turn.error and self.errors:
@@ -457,11 +487,17 @@ class ClaudeProc:
         return code or 1
 
     def inject(self, prompt: str, files=()) -> bool:
+        if not self.active or not self.alive():
+            return False
+        try:
+            data = self._message(prompt, files)
+        except (OSError, ValueError):
+            return False
         with self.lock:
             if not self.active or not self.alive():
                 return False
             try:
-                self._write(prompt, files)
+                self._send(data)
             except (OSError, ValueError):
                 return False
             self.sent += 1
@@ -477,9 +513,6 @@ class Chat:
                  ui=None):
         self.cfg = cfg
         self.ui = ui or ConsoleUI()
-        self.pinned_provider = provider
-        self.pinned_tier = tier
-        self.pinned_model = None
         self.pinned_effort = None
         self._catalog = None
         self._catalog_lock = threading.Lock()
@@ -496,6 +529,8 @@ class Chat:
         self.policy = SecurityPolicy.from_config(cfg)
         self._isolation = None
         self.reset()
+        self.pinned_provider = provider
+        self.pinned_tier = tier
 
     def reset(self):
         if getattr(self, "transcript", None):
@@ -505,6 +540,7 @@ class Chat:
         self.tier = None
         self.provider = None
         self.model = None
+        self.pinned_provider = self.pinned_tier = self.pinned_model = None
         self.sessions = {}
         self.order_note = ""
         self.synced = {}
@@ -619,11 +655,13 @@ class Chat:
         if self.pinned_provider:
             spare = next((p for p in providers if p != self.pinned_provider and p not in low), None)
             providers = [self.pinned_provider]
-            if self.pinned_provider in low:
-                self.order_note = f"kuota {self.pinned_provider} tinggal ≤ cadangan; tetap dipakai karena dipilih manual"
-                if spare:
-                    providers.append(spare)
-                    self.order_note += f"; bila ditolak, pindah ke {spare}"
+            if self.pinned_provider in low and spare:
+                providers.insert(0, spare)
+                self.order_note = (f"kuota {self.pinned_provider} tinggal ≤ cadangan; pesan ini pindah otomatis "
+                                   f"ke {spare}, {self.pinned_provider} dipakai lagi setelah kuotanya cukup")
+            elif self.pinned_provider in low:
+                self.order_note = (f"kuota {self.pinned_provider} tinggal ≤ cadangan dan provider lain juga tidak "
+                                   f"cukup; tetap dipakai")
         if (providers[0] == "codex" and self.policy.mode is not Mode.FULL_ACCESS
                 and session.non_interactive()):
             others = [c.provider for c in ranked if c.provider != "codex"]
@@ -678,6 +716,8 @@ class Chat:
         return failover.attempt_snapshot(policy.workspace)
 
     def route_for(self, tier: str, provider: str) -> dict:
+        if self.pinned_model and self.pinned_provider and provider != self.pinned_provider:
+            tier = learn.tier_of(self.cfg, self.pinned_provider, self.pinned_model) or tier
         route = dict(self.cfg["tiers"][tier][provider])
         if self.pinned_model and provider == self.pinned_provider:
             route["model"] = self.pinned_model

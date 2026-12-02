@@ -1,4 +1,5 @@
 import codecs
+from collections import deque
 import getpass
 import hashlib
 import json
@@ -29,6 +30,7 @@ BREAKAWAY_FROM_JOB = 0x01000000
 NEW_PROCESS_GROUP = 0x00000200
 NO_WINDOW = 0x08000000
 KEY_EVENT = 0x0001
+OUTPUT_BACKLOG = 64 * 1024
 
 
 def remote_shell() -> bool:
@@ -102,6 +104,88 @@ def _log(text: str):
         pass
 
 
+class _OutputClient:
+    def __init__(self, host, conn):
+        self.host = host
+        self.conn = conn
+        self.condition = threading.Condition()
+        self.chunks = deque()
+        self.bytes = 0
+        self.redraw = False
+        self.bye = None
+        self.closed = False
+        self.size = None
+        self.thread = threading.Thread(target=self._write, daemon=True)
+        self.thread.start()
+
+    def enqueue(self, data: bytes):
+        with self.condition:
+            if self.closed or self.redraw:
+                return
+            if self.bytes + len(data) > OUTPUT_BACKLOG:
+                self.chunks.clear()
+                self.bytes = 0
+                self.redraw = True
+            else:
+                self.chunks.append(data)
+                self.bytes += len(data)
+            self.condition.notify()
+
+    def _next(self):
+        with self.condition:
+            while not self.closed and self.bye is None and not self.redraw and not self.chunks:
+                self.condition.wait()
+            if self.closed:
+                return None, False, None
+            if self.bye is not None:
+                reason, self.bye = self.bye, None
+                return None, False, reason
+            if self.redraw:
+                self.redraw = False
+                self.chunks.clear()
+                self.bytes = 0
+                return None, True, None
+            data = self.chunks.popleft()
+            self.bytes -= len(data)
+            return data, False, None
+
+    def _write(self):
+        while True:
+            data, redraw, bye = self._next()
+            if bye is not None:
+                self.host._send(self.conn, ("bye", bye))
+                self.close()
+                return
+            if data is None and not redraw:
+                return
+            if redraw:
+                self.host._redraw(self)
+                continue
+            if not self.host._send(self.conn, ("out", data)):
+                self.host._client_failed(self)
+                return
+
+    def finish(self, reason: str):
+        with self.condition:
+            if self.closed:
+                return
+            self.chunks.clear()
+            self.bytes = 0
+            self.redraw = False
+            self.bye = reason
+            self.condition.notify_all()
+
+    def close(self):
+        with self.condition:
+            if self.closed:
+                return
+            self.closed = True
+            self.chunks.clear()
+            self.bytes = 0
+            self.condition.notify_all()
+        self.conn.close()
+
+
 class Host:
     def __init__(self, cmdline: str, cols: int = 100, rows: int = 30, cwd: str | None = None,
                  addr: str | None = None, key: bytes | None = None):
@@ -109,7 +193,7 @@ class Host:
         self.key = key if key is not None else load_key(create=True)
         self.listener = Listener(addr or address(), family="AF_PIPE", authkey=self.key)
         self.lock = threading.Lock()
-        self.conn = None
+        self.client = None
         self.version = code_version()
         self.pty = Pty(cmdline, cols, rows, self._output, cwd)
 
@@ -122,20 +206,36 @@ class Host:
 
     def _output(self, data: bytes):
         with self.lock:
-            if self.conn is not None and not self._send(self.conn, ("out", data)):
-                self.conn = None
+            client = self.client
+        if client is not None:
+            client.enqueue(data)
+
+    def _client_failed(self, client):
+        with self.lock:
+            if self.client is client:
+                self.client = None
+        client.close()
+
+    def _redraw(self, client):
+        with self.lock:
+            active = self.client is client
+            size = client.size
+        if active and size:
+            cols, rows = size
+            self.pty.resize(cols, rows - 1)
+            self.pty.resize(cols, rows)
 
     def _attach(self, conn):
+        client = _OutputClient(self, conn)
         with self.lock:
             self._send(conn, ("ver", self.version))
-            old, self.conn = self.conn, conn
-            if old is not None:
-                self._send(old, ("bye", MOVED))
+            old, self.client = self.client, client
         if old is not None:
-            old.close()
-        threading.Thread(target=self._serve, args=(conn,), daemon=True).start()
+            old.finish(MOVED)
+        threading.Thread(target=self._serve, args=(client,), daemon=True).start()
 
-    def _serve(self, conn):
+    def _serve(self, client):
+        conn = client.conn
         first = True
         input_buffer = TerminalInputBuffer()
         try:
@@ -151,6 +251,7 @@ class Host:
                         self.pty.write(data)
                 elif kind == "size":
                     cols, rows = rest
+                    client.size = (cols, rows)
                     if first:
                         # A resize makes the app inside redraw everything, which is how a
                         # newly attached screen gets the current picture instead of a blank one.
@@ -161,9 +262,9 @@ class Host:
             pass
         finally:
             with self.lock:
-                if self.conn is conn:
-                    self.conn = None
-            conn.close()
+                if self.client is client:
+                    self.client = None
+            client.close()
 
     def _accept(self):
         while True:
@@ -180,11 +281,10 @@ class Host:
         self.pty.wait()
         time.sleep(0.2)
         with self.lock:
-            conn, self.conn = self.conn, None
-            if conn is not None:
-                self._send(conn, ("bye", ""))
-        if conn is not None:
-            conn.close()
+            client, self.client = self.client, None
+        if client is not None:
+            client.finish("")
+            client.thread.join(0.5)
         self.pty.close()
         return 0
 

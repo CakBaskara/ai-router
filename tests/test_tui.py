@@ -66,9 +66,9 @@ def test_message_renders_bubble_reply_and_stats(tmp_path):
             await _type_and_send(pilot, "kenapa frame ISO hilang?")
             assert len(app.query(UserBubble)) == 1
             reply = app.query_one(Reply)
-            assert "wrap-around" in reply.query_one(Markdown).source
+            assert "wrap-around" in reply.shown
             assert "Read iso.c" in reply.tools[0]
-            assert "out 240" in str(reply.query_one(".stats").render())
+            assert "out 240" in reply.stats
             assert app.query_one(Composer).text == ""
             app.save_screenshot(str(tmp_path / "chat.svg"))
     asyncio.run(go())
@@ -108,7 +108,7 @@ def test_restored_state_redraws_conversation():
             await pilot.pause()
             assert app.chat.sessions == {"claude": "s1"}
             assert len(app.query(UserBubble)) == 1
-            assert app.query_one(Reply).query_one(Markdown).source == "hai **juga**"
+            assert app.query_one(Reply).shown == "hai **juga**"
     asyncio.run(go())
 
 
@@ -131,7 +131,7 @@ def test_history_picker_resumes_a_saved_conversation():
             assert app.chat.history_id == saved_id
             assert app.chat.transcript[-1] == ("Assistant", "jawaban lama")
             assert str(app.query_one(UserBubble).render()) == "percakapan lama"
-            assert app.query_one(Reply).query_one(Markdown).source == "jawaban lama"
+            assert app.query_one(Reply).shown == "jawaban lama"
     asyncio.run(go())
 
 
@@ -626,8 +626,8 @@ def test_reply_finished_before_mount_shows_end_without_spinner():
             reply.finish("✗", "gagal")
             await pilot.pause()
             assert reply.timer is None
-            assert str(reply.query_one(".who").render()) == "✗ haiku"
-            assert str(reply.query_one(".stats").render()) == "gagal"
+            assert str(reply.who_text()) == "✗ haiku"
+            assert reply.stats == "gagal"
     asyncio.run(go())
 
 
@@ -643,9 +643,9 @@ def test_reply_streamed_before_mount_keeps_text_and_tools():
             reply.write("akhir")
             reply.finish("●", "✓ 1s")
             await pilot.pause()
-            assert reply.query_one(Markdown).source == "jawaban akhir"
-            assert "Read iso.c" in str(reply.query_one(".tools").render())
-            assert str(reply.query_one(".stats").render()) == "✓ 1s"
+            assert reply.shown == "jawaban akhir"
+            assert "Read iso.c" in reply.tools
+            assert reply.stats == "✓ 1s"
     asyncio.run(go())
 
 
@@ -759,7 +759,7 @@ def test_clicking_rendered_reply_link_routes_once(tmp_path, monkeypatch, web):
         async with app.run_test(size=(100, 32)) as pilot:
             app._mount(Reply("codex", "", f"[Buka Excel](<{href}>)", done=True))
             await pilot.pause()
-            await pilot.click("Reply Markdown", offset=(3, 0))
+            await pilot.click("Reply", offset=(3, 1))
             await pilot.pause()
             if web:
                 browser.assert_called_once_with(href)
@@ -802,15 +802,14 @@ def test_hidden_work_shows_loading_then_only_the_final_answer():
             await pilot.press("enter")
             await _until(pilot, lambda: app.query(Reply) and app.query_one(Reply).tools)
             reply = app.query_one(Reply)
-            assert reply.query_one(".wait").display
-            assert "memproses" in str(reply.query_one(".wait").render())
-            assert not reply.query_one(".tools").display
-            assert reply.query_one(Markdown).source == ""
+            assert reply.wait_visible and reply.waited is not None
+            assert not reply.live and reply.tools
+            assert reply.shown == ""
             release.set()
             await _until(pilot, lambda: not app.busy)
             await pilot.pause(0.2)
-            assert reply.query_one(Markdown).source == "Jawaban **akhir**."
-            assert not reply.query_one(".wait").display
+            assert reply.shown == "Jawaban **akhir**."
+            assert not reply.wait_visible
             assert app.chat.transcript[-1][1] == "Saya cek dulu.\n\nJawaban **akhir**."
     asyncio.run(go())
 
@@ -863,7 +862,7 @@ def test_one_panel_picks_model_and_effort_and_stays_open():
             await _until(pilot, lambda: app.chat.pinned_effort == "high")
             assert app.screen is picker
             assert "dipakai" in str(picker.query_one("#effort-title").render())
-            assert str(app.query_one("#model").render()) == "◆ auto · Otomatis ▾"
+            assert str(app.query_one("#model").render()) == "◆ haiku (dikunci) · High ▾"
             assert app.chat.route_for("light", "claude") == {"model": "haiku", "effort": "high"}
             await pilot.click("#effort-slider", offset=(EffortPanel.WIDTH - 1, 0))
             await pilot.pause()

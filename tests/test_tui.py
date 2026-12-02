@@ -12,7 +12,7 @@ from airouter.chat import Chat
 from textual.containers import VerticalScroll
 
 from airouter.tui import (ChatApp, CommandApproval, Composer, EffortPanel, FilePicker, HistoryPicker,
-                          ModelPicker, QuotaPopup, Reply, ScrollButton, UserBubble)
+                          Answer, ModelPicker, QuotaPopup, Reply, ScrollButton, UserBubble)
 
 CFG = {**{k: v for k, v in config.load().items() if k not in ("chat", "routing", "loop")}, "providers": ["claude", "codex"]}
 
@@ -351,6 +351,39 @@ def test_scroll_buttons_move_the_log():
     asyncio.run(go())
 
 
+def test_arrow_and_page_keys_scroll_the_log_from_the_composer_edges():
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(100, 20)) as pilot:
+            for i in range(60):
+                app.add_info(f"baris {i}")
+            await pilot.pause(0.2)
+            log = app.query_one("#log", VerticalScroll)
+            log.scroll_end(animate=False)
+            await pilot.pause(0.1)
+            bottom = log.scroll_y
+            await pilot.press("up")
+            await pilot.pause(0.1)
+            assert log.scroll_y == bottom - ScrollButton.STEP
+            await pilot.press("pageup")
+            await pilot.pause(0.1)
+            assert log.scroll_y < bottom - ScrollButton.STEP - 5
+            await pilot.press("pagedown", "down")
+            await pilot.pause(0.1)
+            assert log.scroll_y == bottom
+            composer = app.query_one(Composer)
+            composer.insert("satu\ndua")
+            await pilot.pause(0.1)
+            held = log.scroll_y
+            await pilot.press("up")
+            await pilot.pause(0.1)
+            assert composer.cursor_location[0] == 0 and log.scroll_y == held
+            await pilot.press("up")
+            await pilot.pause(0.1)
+            assert log.scroll_y == held - ScrollButton.STEP and composer.text == "satu\ndua"
+    asyncio.run(go())
+
+
 def test_scrollbar_drag_moves_the_log_without_typing_into_composer():
     async def go():
         app = make_app()
@@ -646,6 +679,8 @@ def test_reply_streamed_before_mount_keeps_text_and_tools():
             assert reply.shown == "jawaban akhir"
             assert "Read iso.c" in reply.tools
             assert reply.stats == "✓ 1s"
+            assert reply.query_one(Answer).source == "jawaban akhir"
+            assert reply.query_one(".tools").display
     asyncio.run(go())
 
 
@@ -739,12 +774,100 @@ def test_local_file_opener_uses_platform_association(tmp_path, monkeypatch, plat
         assert not popen.call_args.kwargs.get("shell")
 
 
+def test_reply_text_is_selectable_without_selecting_its_header():
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(100, 32)) as pilot:
+            app._mount(Reply("codex", "claude · medium", "jawaban yang bisa disalin", done=True))
+            await pilot.pause()
+            answer = app.query_one(Answer)
+            answer.select_all()
+            assert answer.selected_text == "jawaban yang bisa disalin"
+    asyncio.run(go())
+
+
+def test_rendered_reply_supports_drag_selection_and_keyboard_copy():
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(100, 32)) as pilot:
+            app._mount(Reply("codex", "medium", "jawaban **penting** untuk disalin", done=True))
+            await pilot.pause()
+            answer = app.query_one(Answer)
+            paragraph = answer.query_one("MarkdownParagraph")
+            await pilot.mouse_down(paragraph, offset=(0, 0))
+            await pilot.hover(paragraph, offset=(6, 0))
+            await pilot.mouse_up(paragraph, offset=(6, 0))
+            assert answer.selected_text == "jawaban"
+            await pilot.press("ctrl+c")
+            assert app.clipboard == "jawaban"
+            await pilot.press("ctrl+a", "ctrl+c")
+            assert app.clipboard == "jawaban penting untuk disalin"
+            assert app.focused is answer
+    asyncio.run(go())
+
+
+def test_live_reply_renders_a_table_after_streamed_fragments():
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(100, 32)) as pilot:
+            reply = Reply("codex", "high", live=True)
+            app._mount(reply)
+            await pilot.pause()
+            await reply.write("Hasil **uji**\n\n| Mode | Status |\n|---|---|\n")
+            await reply.write("| Wired | Lulus |\n")
+            await reply.write("| Wireless | Menunggu |\n")
+            reply.finish("●", "✓ 1s")
+            await pilot.pause()
+            answer = reply.query_one(Answer)
+            assert len(answer.query("MarkdownTableContent > .cell")) == 4
+            assert answer.source == reply.text
+            answer.select_all()
+            assert "Wireless" in answer.selected_text
+            assert "Menunggu" in answer.selected_text
+            assert "**" not in answer.selected_text
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("width", [48, 100])
+def test_markdown_table_is_bordered_readable_and_selectable(tmp_path, width):
+    text = (
+        "## Hasil pemeriksaan\n\n"
+        "| Aksi | Alasan | Status |\n|---|---|---|\n"
+        "| Reset timer | Menjaga jadwal audio setelah sambungan terputus | Diusulkan |\n"
+        "| Uji wired | Bandingkan hasil dengan firmware sebelumnya | Menunggu |\n\n"
+        "```text\nUSB -> buffer -> speaker\n```"
+    )
+
+    async def go():
+        app = make_app()
+        async with app.run_test(size=(width, 48)) as pilot:
+            app._mount(Reply("codex", "high", text, done=True))
+            await pilot.pause()
+            answer = app.query_one(Answer)
+            table = answer.query_one("MarkdownTableContent")
+            assert table.styles.keyline[0] == "thin"
+            assert len(table.query(".header")) == 3
+            assert len(table.query(".cell")) == 6
+            assert table.region.right <= answer.region.right
+            for cell in table.children:
+                assert cell.region.width > 2
+                assert cell.region.right <= table.region.right
+            answer.select_all()
+            assert "Reset timer" in answer.selected_text
+            assert "Menjaga jadwal audio setelah sambungan terputus" in answer.selected_text
+            assert "USB -> buffer -> speaker" in answer.selected_text
+            assert "codex" not in answer.selected_text
+            app.screen.clear_selection()
+            await pilot.pause()
+            app.save_screenshot(str(tmp_path / f"table-{width}.svg"))
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("web", [False, True])
 def test_clicking_rendered_reply_link_routes_once(tmp_path, monkeypatch, web):
     from unittest.mock import Mock
-    from airouter import tui
-
     from urllib.parse import quote
+    from airouter import tui
 
     file = tmp_path / "rencana mimpi 日本 100%20.xlsx"
     file.write_bytes(b"test")
@@ -759,7 +882,7 @@ def test_clicking_rendered_reply_link_routes_once(tmp_path, monkeypatch, web):
         async with app.run_test(size=(100, 32)) as pilot:
             app._mount(Reply("codex", "", f"[Buka Excel](<{href}>)", done=True))
             await pilot.pause()
-            await pilot.click("Reply", offset=(3, 1))
+            await pilot.click("Answer MarkdownParagraph", offset=(2, 0))
             await pilot.pause()
             if web:
                 browser.assert_called_once_with(href)

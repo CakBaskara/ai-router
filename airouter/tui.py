@@ -9,13 +9,9 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from rich.console import Group
-from rich.markdown import Markdown as RichMarkdown
-from rich.padding import Padding
 from rich.text import Text
 from textual import events, on, work
 from textual.app import App, ComposeResult
-from textual.await_complete import AwaitComplete
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
@@ -74,7 +70,7 @@ DARK_MODERN = Theme(
     success="#B5CEA8",
     error="#F85149",
     variables={
-        **{f"markdown-h{i}-color": "#E7E7E7" for i in range(1, 7)},
+        **{f"markdown-h{i}-color": "#9CDCFE" for i in range(1, 7)},
         **{f"markdown-h{i}-background": "transparent" for i in range(1, 7)},
         "block-cursor-background": "#0078D4",
         "input-selection-background": "#264F78",
@@ -88,28 +84,46 @@ DARK_MODERN = Theme(
 CSS = """
 Screen { background: ansi_default; }
 Screen .screen--selection { background: #264F78; }
-#top { height: 3; background: ansi_default; padding: 0 1; }
-#brand { width: auto; height: 3; color: #CCCCCC; text-style: bold; content-align: left middle; }
+#top { height: 3; background: #18232F; padding: 0 1; }
+#brand { width: auto; height: 3; color: #4EC9B0; text-style: bold; content-align: left middle; }
 #cwd { width: 1fr; height: 3; color: #9D9D9D; padding: 0 2; content-align: left middle; }
 #history, #quota { width: 7; height: 3; color: #D4D4D4; text-style: bold; content-align: center middle; }
 #history:hover, #quota:hover { color: #FFFFFF; background: #2B2B2B; }
-#model { width: auto; height: 3; color: #CCCCCC; padding: 0 1; content-align: left middle; }
+#model { width: auto; height: 3; color: #9CDCFE; padding: 0 1; content-align: left middle; }
 #model:hover { background: #2B2B2B; }
 #body { height: 1fr; background: ansi_default; }
 #sticky { visibility: hidden; height: 1; padding: 0 0 0 2; background: ansi_default; }
-#sticky .who { width: auto; color: #CCCCCC; text-style: bold; }
-#sticky .why { width: auto; color: #6E7681; }
+#sticky .who { width: auto; color: #4EC9B0; text-style: bold; }
+#sticky .why { width: auto; color: #9DAFC1; }
 #log { height: 1fr; padding: 0 0 0 2; background: ansi_default; scrollbar-size-vertical: 1; }
 #log > * { margin-right: 2; }
 .arrows { height: 1; align: right top; background: ansi_default; }
 ScrollButton { width: 1; height: 1; color: #9D9D9D; background: ansi_default; }
 ScrollButton:hover { color: #FFFFFF; background: #2B2B2B; }
-UserBubble { margin: 1 0 0 0; padding: 0 1; background: #262626; }
+UserBubble { margin: 1 0 0 0; padding: 0 1; background: #1C2C3C; border-left: thick #569CD6; }
 UserBubble.queued { color: #6E7681; }
-Reply { height: auto; margin: 1 0 0 0; }
+Reply { height: auto; margin: 1 0 0 0; padding: 0 1; border-left: solid #31584F; }
+Reply .head { height: 1; margin-bottom: 1; }
+Reply .who { color: #4EC9B0; text-style: bold; }
+Reply .why { color: #9DAFC1; }
+Reply .tools { color: #9DAFC1; display: none; }
+Reply .wait { color: #DCDCAA; display: none; }
+Reply Answer { margin: 0; padding: 0; height: auto; background: transparent; color: #D8DEE9; }
+Reply Answer MarkdownH1, Reply Answer MarkdownH2 { border: none; padding: 0; margin: 1 0; text-style: bold; }
+Reply Answer MarkdownH3, Reply Answer MarkdownH4 { color: #9CDCFE; margin: 1 0; }
+Reply Answer MarkdownTable { margin: 1 0; }
+Reply Answer MarkdownTableContent { keyline: thin #567389; background: #131D27; }
+Reply Answer MarkdownTableContent > .header { background: #243C50; color: #B9E3FF; text-style: bold; padding: 0 1; }
+Reply Answer MarkdownTableContent > .cell { padding: 0 1; color: #D8DEE9; }
+Reply Answer MarkdownFence { background: #18232F; border-left: thick #569CD6; margin: 1 0; }
+Reply Answer MarkdownBlockQuote { border-left: thick #4EC9B0; background: #182A29; }
+Reply Answer MarkdownBlock, Reply Answer MarkdownTableCellContents { link-color: #80C7FF; link-background: transparent; link-style: underline; }
+Reply .stats { color: #91A4B7; margin-top: 1; }
+Reply.failed { border-left: solid #F85149; }
+Reply.failed .who { color: #F85149; }
 Info { color: #6E7681; text-style: italic; margin: 1 0 0 0; }
 #bottom { dock: bottom; height: auto; padding: 0 1 1 1; background: ansi_default; border-top: solid #2B2B2B; }
-#prompt { width: 2; color: #6E7681; background: ansi_default; }
+#prompt { width: 2; color: #4EC9B0; background: ansi_default; }
 #inputrow { height: auto; background: ansi_default; }
 #clip { width: 6; color: #CCCCCC; text-style: bold; content-align: center middle; background: ansi_default; }
 #clip:hover { color: #FFFFFF; background: #2B2B2B; }
@@ -262,7 +276,42 @@ class Info(Static):
     pass
 
 
-class Reply(Widget):
+class Answer(Markdown, can_focus=True):
+    BINDINGS = [
+        Binding("ctrl+a,f7", "select_all", "Pilih jawaban", show=False),
+        Binding("ctrl+c", "copy", "Salin", show=False),
+    ]
+
+    def __init__(self, text: str = ""):
+        super().__init__(text, open_links=False)
+
+    def on_mouse_down(self):
+        self.focus(scroll_visible=False)
+
+    def load_text(self, text: str):
+        return self.update(text)
+
+    def select_all(self):
+        self.text_select_all()
+
+    action_select_all = select_all
+
+    @property
+    def selected_text(self) -> str:
+        parts = []
+        for widget, selection in self.screen.selections.items():
+            if widget.is_attached and (widget is self or self in widget.ancestors):
+                selected = widget.get_selection(selection)
+                if selected is not None:
+                    parts.extend(selected)
+        return "".join(parts).rstrip("\n")
+
+    def action_copy(self):
+        if self.selected_text:
+            self.app.copy_to_clipboard(self.selected_text)
+
+
+class Reply(Vertical):
     def __init__(self, model: str, why: str, text: str = "", done: bool = False, live: bool = True):
         super().__init__()
         self.model = model
@@ -282,46 +331,37 @@ class Reply(Widget):
         self.stats = ""
         self.wait_visible = False
         self.shown = self.text if self.live or self.done else ""
-        self.body = RichMarkdown(self.shown, hyperlinks=True) if self.shown else None
 
-    def render(self):
-        color = "#F85149" if self.has_class("failed") else "#CCCCCC"
-        head = Text()
-        head.append(f"{self.mark} {self.model}", style=f"bold {color}")
-        head.append(f"  {self.why}", style="#6E7681")
-        parts = [head]
-        if self.live and self.tools:
-            parts.append(Text("\n".join(f"  ⎿ {tool}" for tool in self.tools), style="#9D9D9D"))
-        if self.wait_visible:
-            parts.append(Text(f"  memproses… {_duration(self.waited or 0)}", style="#6E7681"))
-        if self.body:
-            parts.append(Padding(self.body, (0, 0, 0, 2)))
-        if self.stats:
-            parts.append(Text(f"  {self.stats}", style="#6E7681"))
-        return Group(*parts)
+    def compose(self) -> ComposeResult:
+        with Horizontal(classes="head"):
+            yield Line(f"{'●' if self.done else SPINNER[0]} {self.model}", classes="who")
+            yield Static(f"  {self.why}", classes="why", markup=False)
+        yield Static("", classes="tools", markup=False)
+        yield Line("", classes="wait")
+        yield Answer(self.shown)
+        yield Static("", classes="stats", markup=False)
 
     def who_text(self) -> Text:
-        return Text(f"{self.mark} {self.model}", style="bold #CCCCCC")
+        color = "#F85149" if self.has_class("failed") else "#4EC9B0"
+        return Text(f"{self.mark} {self.model}", style=f"bold {color}")
 
     def why_text(self) -> Text:
-        return Text(f"  {self.why}", style="#6E7681")
-
-    def redraw(self, *, layout: bool = False):
-        self.refresh(layout=layout)
-        if self.is_mounted:
-            self.app.call_after_refresh(self.app.refresh_sticky)
-
-    def show_text(self, text: str):
-        self.shown = text
-        self.body = RichMarkdown(text, hyperlinks=True) if text else None
-
-    def on_click(self, event: events.Click):
-        if href := event.style.link:
-            event.stop()
-            self.post_message(Markdown.LinkClicked(self, href))
+        return Text(f"  {self.why}", style="#9DAFC1")
 
     def on_mount(self):
+        self.query_one(".head").styles.height = 1
+        self.who_w = self.query_one(".who", Line)
+        self.why_w = self.query_one(".why", Static)
+        self.wait_w = self.query_one(".wait", Line)
+        self.stats_w = self.query_one(".stats", Static)
+        self.who_w.styles.width = "auto"
         self.ready = True
+        if self.live:
+            answer = self.query_one(Answer)
+            if answer.source != self.shown:
+                answer.load_text(self.shown)
+            if self.tools:
+                self.show_tools()
         if self.end:
             self.show_end(*self.end)
         elif not self.done:
@@ -329,35 +369,51 @@ class Reply(Widget):
                 self.show_wait()
             self.timer = self.set_interval(0.08, self.spin)
 
+    def refresh_sticky(self):
+        refresh = getattr(self.app, "refresh_sticky", None)
+        if refresh:
+            self.app.call_after_refresh(refresh)
+
+    def on_markdown_table_of_contents_updated(self, event: Markdown.TableOfContentsUpdated):
+        event.stop()
+        self.refresh_sticky()
+
     def spin(self):
         self.frame += 1
         self.mark = SPINNER[self.frame % len(SPINNER)]
+        self.who_w.set(f"{self.mark} {self.model}")
         if not self.live:
             self.show_wait()
-        self.redraw()
+        self.refresh_sticky()
 
     def show_wait(self):
         seconds = int(time.monotonic() - self.began)
         if seconds == self.waited:
             return
-        relayout = not self.wait_visible
         self.waited = seconds
         self.wait_visible = True
-        self.redraw(layout=relayout)
+        self.wait_w.set(f"memproses… {_duration(seconds)}")
+        self.wait_w.display = True
 
     def write(self, text: str):
-        if not self.live:
-            self.text += text
-            return None
         self.text += text
-        self.show_text(self.text)
-        self.redraw(layout=True)
-        return AwaitComplete.nothing()
+        if not self.live:
+            return None
+        self.shown = self.text
+        body = self.query(Answer)
+        if body:
+            return body.first().load_text(self.shown)
+        return None
 
     def add_tool(self, text: str):
         self.tools.append(text)
         if self.ready and self.live:
-            self.redraw(layout=True)
+            self.show_tools()
+
+    def show_tools(self):
+        tools = self.query_one(".tools", Static)
+        tools.update("\n".join(f"⎿ {tool}" for tool in self.tools))
+        tools.display = True
 
     def finish(self, mark: str, stats: str):
         # The worker thread can stream into and finish a reply before Textual has mounted it.
@@ -371,11 +427,15 @@ class Reply(Widget):
     def show_end(self, mark: str, stats: str):
         self.mark = mark
         self.stats = stats
+        self.who_w.set(f"{self.mark} {self.model}")
+        self.stats_w.update(stats)
         if not self.live:
             self.wait_visible = False
+            self.wait_w.display = False
             shown = self.final if self.final is not None else self.text.strip()
-            self.show_text(shown)
-        self.redraw(layout=True)
+            self.shown = shown
+            self.query_one(Answer).load_text(shown)
+        self.refresh_sticky()
 
 
 class Composer(TextArea):
@@ -437,6 +497,19 @@ class Composer(TextArea):
             event.prevent_default()
             event.stop()
             self.insert("\n")
+        elif self.scrolls_log(event.key):
+            # Some phone SSH clients send a swipe as arrow keys, which would otherwise only move the cursor.
+            event.prevent_default()
+            event.stop()
+            log = self.app.query_one("#log", VerticalScroll)
+            page = max(1, log.size.height - 2)
+            step = {"up": -ScrollButton.STEP, "down": ScrollButton.STEP, "pageup": -page, "pagedown": page}
+            log.scroll_relative(y=step[event.key], animate=False)
+
+    def scrolls_log(self, key: str) -> bool:
+        row = self.cursor_location[0]
+        return (key in ("pageup", "pagedown") or (key == "up" and row == 0)
+                or (key == "down" and row == self.document.line_count - 1))
 
 
 def chip_label(chat) -> str:
